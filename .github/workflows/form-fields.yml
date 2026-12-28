@@ -1,66 +1,31 @@
-name: form-fields-check
+name: issue-script-check
 on:
   push:
     branches: [ci-form-fields]
 permissions:
   contents: read
-env:
-  UV_FROZEN: "1"
 jobs:
-  tests:
+  script:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.10", "3.13"]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
-        with: {python-version: "${{ matrix.python }}"}
-      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress
-      - run: uv sync --group dev --all-extras --no-group docs --no-group examples
-      - name: New tests, with the fix
-        run: uv run --no-sync pytest -v tests/test_backend_msword_form_fields.py
-      - name: All Word tests, with the fix
-        run: uv run --no-sync pytest -q tests/test_backend_msword*.py
-      - name: Legacy Office tests, with the fix
-        run: uv run --no-sync pytest -q tests/test_backend_legacy_msoffice.py
-      - name: Reference data is unchanged
-        run: git status --short && test -z "$(git status --short tests/data)"
-      - name: New tests, without the fix (must fail)
+        with: {python-version: "3.13"}
+      - run: uv venv && uv pip install -q -e ".[convert-core,format-office]"
+      - name: Exact issue script, without and with the fix
         run: |
+          uv run --no-sync python --version
+          uv pip list 2>/dev/null | grep -i docling
+          cp docling/backend/msword_backend.py /tmp/fixed.py
           cp .github/base_msword_backend.py docling/backend/msword_backend.py
-          if uv run --no-sync pytest -q tests/test_backend_msword_form_fields.py; then echo "tests pass without the fix"; exit 1; fi
-      - name: All Word tests, without the fix
-        if: always()
-        run: uv run --no-sync pytest -q tests/test_backend_msword*.py tests/test_backend_legacy_msoffice.py || true
-  checks:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-        with: {python-version: "3.12"}
-      - run: uv sync --group dev --all-extras --no-group docs --no-group examples
-      - run: git rm -q .github/base_msword_backend.py .github/form_probe.py
-      - run: env -u UV_FROZEN make check
-      - run: uv run --no-sync prek run --files docling/backend/msword_backend.py tests/test_backend_msword_form_fields.py
-  real-files:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-        with: {python-version: "3.12"}
-      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libreoffice-writer
-      - run: |
-          uv venv && uv pip install -q -e ".[convert-core,format-office]"
-          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/apache/poi /tmp/poi
-          git -C /tmp/poi sparse-checkout set --no-cone /test-data/document/form_footnotes.docx /test-data/document/checkboxes.docx
-      - name: With the fix
-        run: uv run --no-sync python .github/form_probe.py
-      - name: Without the fix
-        run: |
-          cp .github/base_msword_backend.py docling/backend/msword_backend.py
-          uv run --no-sync python .github/form_probe.py
+          uv run --no-sync python .github/issue_script.py | tee /tmp/before.txt
+          cp /tmp/fixed.py docling/backend/msword_backend.py
+          uv run --no-sync python .github/issue_script.py | tee /tmp/after.txt
+          python3 - <<'EOF'
+          b = [l.rstrip() for l in open('/tmp/before.txt', encoding='utf-8').read().strip().splitlines()]
+          a = [l.rstrip() for l in open('/tmp/after.txt', encoding='utf-8').read().strip().splitlines()]
+          assert b == ['Smoker:  yes  no', '', 'Country:'], b
+          assert a == ['Smoker: \u2612 yes \u2610 no', '', 'Country: Pakistan'], a
+          print('both match the issue text')
+          EOF
